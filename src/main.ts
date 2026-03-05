@@ -15,9 +15,6 @@ import dotenv from 'dotenv';
 import { fileURLToPath } from 'node:url';
 import { Agent } from './agent';
 
-// Load environment variables from a local file.
-// Make sure to set LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET
-// when running locally or self-hosting your agent server.
 dotenv.config({ path: '.env.local' });
 
 export default defineAgent({
@@ -25,50 +22,28 @@ export default defineAgent({
     proc.userData.vad = await silero.VAD.load();
   },
   entry: async (ctx: JobContext) => {
-    // Set up a voice AI pipeline using OpenAI, Cartesia, Deepgram, and the LiveKit turn detector
     const session = new voice.AgentSession({
-      // Speech-to-text (STT) is your agent's ears, turning the user's speech into text that the LLM can understand
-      // See all available models at https://docs.livekit.io/agents/models/stt/
       stt: new inference.STT({
         model: 'deepgram/nova-3',
-        language: 'multi',
+        language: 'en',
       }),
 
-      // A Large Language Model (LLM) is your agent's brain, processing user input and generating a response
-      // See all providers at https://docs.livekit.io/agents/models/llm/
       llm: new inference.LLM({
-        model: 'openai/gpt-4.1-mini',
+        model: 'openai/gpt-5',
       }),
 
-      // Text-to-speech (TTS) is your agent's voice, turning the LLM's text into speech that the user can hear
-      // See all available models as well as voice selections at https://docs.livekit.io/agents/models/tts/
       tts: new inference.TTS({
         model: 'cartesia/sonic-3',
         voice: '9626c31c-bec5-4cca-baa8-f8ba9e84c8bc',
       }),
 
-      // VAD and turn detection are used to determine when the user is speaking and when the agent should respond
-      // See more at https://docs.livekit.io/agents/build/turns
       turnDetection: new livekit.turnDetector.MultilingualModel(),
       vad: ctx.proc.userData.vad! as silero.VAD,
       voiceOptions: {
-        // Allow the LLM to generate a response while waiting for the end of turn
         preemptiveGeneration: true,
       },
     });
 
-    // To use a realtime model instead of a voice pipeline, use the following session setup instead.
-    // (Note: This is for the OpenAI Realtime API. For other providers, see https://docs.livekit.io/agents/models/realtime/))
-    // 1. Install '@livekit/agents-plugin-openai'
-    // 2. Set OPENAI_API_KEY in .env.local
-    // 3. Add import `import * as openai from '@livekit/agents-plugin-openai'` to the top of this file
-    // 4. Use the following session setup instead of the version above
-    // const session = new voice.AgentSession({
-    //   llm: new openai.realtime.RealtimeModel({ voice: 'marin' }),
-    // });
-
-    // Metrics collection, to measure pipeline performance
-    // For more information, see https://docs.livekit.io/agents/build/metrics/
     const usageCollector = new metrics.UsageCollector();
     session.on(voice.AgentSessionEventTypes.MetricsCollected, (ev) => {
       metrics.logMetrics(ev.metrics);
@@ -82,32 +57,45 @@ export default defineAgent({
 
     ctx.addShutdownCallback(logUsage);
 
-    // Start the session, which initializes the voice pipeline and warms up the models
     await session.start({
       agent: new Agent(),
       room: ctx.room,
       inputOptions: {
-        // LiveKit Cloud enhanced noise cancellation
-        // - If self-hosting, omit this parameter
-        // - For telephony applications, use `BackgroundVoiceCancellationTelephony` for best results
         noiseCancellation: BackgroundVoiceCancellation(),
       },
     });
 
-    // Join the room and connect to the user
     await ctx.connect();
 
-    // Greet the user on joining
-    session.generateReply({
-      instructions: 'Greet the user in a helpful and friendly manner.',
-    });
+    // Kick off the intake flow (baby steps: first name, last name, age, gender).
+    // The Agent's instructions + tools will handle storing values into draftPatient
+    // and confirming via confirmRegistration when complete.
+   
+      session.generateReply({
+  instructions: `Greet the caller warmly.
+Then begin patient registration.
+
+Collect required fields first, one question at a time:
+first name, last name, date of birth in MM slash DD slash YYYY, sex, phone number, address line 1, city, state, zip code.
+
+After required fields are done, say:
+I can also collect your email, insurance information, emergency contact, and preferred language. Would you like to provide any of those
+
+If yes, collect whichever optional fields they want.
+
+Before finishing, read back everything collected and ask for confirmation.
+If they confirm, call confirmRegistration, then close politely.`,
+});
+
   },
 });
 
-// Run the agent server
 cli.runApp(
   new ServerOptions({
     agent: fileURLToPath(import.meta.url),
-    agentName: 'my-agent',
+
+    // Keep this only if you are using explicit dispatch (SIP dispatch rules / AgentDispatch).
+    // If you want automatic dispatch for every room, remove agentName.
+    agentName: 'Personal-info-agent-dev',
   }),
 );
